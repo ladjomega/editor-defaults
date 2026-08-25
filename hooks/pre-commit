@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -eu
+
+fail=0
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+
+report() {
+  printf '%s: %s\n' "$1" "$2" >&2
+  fail=1
+}
+
+check_file() {
+  local file=$1
+  git show ":$file" > "$tmp"
+
+  if grep -q $'\r' "$tmp"; then
+    report "$file" "contains CRLF line endings"
+  fi
+
+  if [ -s "$tmp" ] && [ "$(tail -c 1 "$tmp" | wc -l)" -eq 0 ]; then
+    report "$file" "missing final newline"
+  fi
+
+  case "$file" in
+    *.md) ;;
+    *)
+      if grep -n '[[:blank:]]$' "$tmp" >/dev/null 2>&1; then
+        report "$file" "trailing whitespace"
+      fi
+      ;;
+  esac
+
+  case "$file" in
+    *.py)
+      if grep -n $'^\t' "$tmp" >/dev/null 2>&1; then
+        report "$file" "tab indentation in Python"
+      fi
+      ;;
+    Makefile|makefile|GNUmakefile)
+      if grep -n $'^ [^ ]' "$tmp" >/dev/null 2>&1; then
+        report "$file" "space indentation in Makefile recipe"
+      fi
+      ;;
+    *.go)
+      if grep -n $'^    ' "$tmp" >/dev/null 2>&1; then
+        report "$file" "space indentation in Go file"
+      fi
+      ;;
+  esac
+}
+
+staged=$(git diff --cached --name-only --diff-filter=ACM)
+if [ -z "$staged" ]; then
+  exit 0
+fi
+
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  case "$file" in
+    .editorconfig|LICENSE|README.md) continue ;;
+  esac
+  check_file "$file"
+done <<< "$staged"
+
+if [ "$fail" -ne 0 ]; then
+  printf 'commit blocked by editor defaults hook\n' >&2
+  exit 1
+fi
+exit 0
